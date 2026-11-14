@@ -209,6 +209,8 @@ th.r { text-align: right; }
 .seg-btn.on { background: var(--surface); color: var(--accent); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 .chk { display: flex; align-items: center; gap: 8px; font-size: .9rem; cursor: pointer; }
 .chk input { width: 18px; height: 18px; accent-color: var(--accent); }
+.chips.q { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); }
+.chips.q .chip { font-family: var(--font-body); font-size: .88rem; padding: 10px 2px; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -398,8 +400,23 @@ th.r { text-align: right; }
       <section id="view-date" role="tabpanel" aria-labelledby="tab-date" class="app" hidden>
         <div class="panel">
           <div class="seg" role="group" aria-label="日期計算方式">
-            <button id="dm-diff" class="seg-btn on" type="button" aria-pressed="true">日期相差</button>
+            <button id="dm-quick" class="seg-btn on" type="button" aria-pressed="true">快速算式</button>
+            <button id="dm-diff" class="seg-btn" type="button" aria-pressed="false">日期相差</button>
             <button id="dm-add" class="seg-btn" type="button" aria-pressed="false">日期加減</button>
+          </div>
+
+          <div id="dpQuick" class="col">
+            <div class="field">
+              <label class="cap" for="qexpr">日期算式</label>
+              <input id="qexpr" class="in" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 2026/10/20 + 100天">
+              <div class="fe" id="err-q" role="alert"></div>
+            </div>
+            <div class="chips q" id="qchips"></div>
+            <div class="field">
+              <label class="cap" for="qpick">插入大數單位（當作數量，例如 1K天）</label>
+              <select id="qpick" class="unitpick" data-target="qexpr"></select>
+            </div>
+            <p class="note">格式是「起始日期 ＋ 數量 ＋ 單位」，日期可以寫 2026/10/20、2026-10-20、20261020，或寫「今天」。單位有天、週、個月、年（沒寫單位時當作天），可以接連多段，也可以寫「100天後」「3個月前」。例如：2026/10/20 + 100天、今天 - 3個月、2026/10/20 + 1年2個月。</p>
           </div>
 
           <div id="dpDiff" class="col">
@@ -967,7 +984,7 @@ th.r { text-align: right; }
   /* ---------- 分頁 4：日期計算 ---------- */
   var WD = ["日", "一", "二", "三", "四", "五", "六"];
   var DAY = 86400000;
-  var dmode = "diff";
+  var dmode = "quick";
   function mk(y, mo, d) { var t = new Date(0); t.setUTCFullYear(y, mo, d); t.setUTCHours(0, 0, 0, 0); return t; }
   function parseD(v) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || "");
@@ -992,10 +1009,68 @@ th.r { text-align: right; }
   }
   function todayLocal() { var n = new Date(); return mk(n.getFullYear(), n.getMonth(), n.getDate()); }
   var UNIT_ZH = { d: "天", w: "週", m: "個月", y: "年" };
+  var UNIT_KEY = { "個月": "m", "个月": "m", "月": "m", "年": "y", "週": "w", "周": "w", "天": "d", "日": "d" };
+  var STEP_SRC = "\\s*([+\\-−＋－]|加|減|减)?\\s*(\\d[\\d.,]*[A-Za-zΣσ∑]*)\\s*(個月|个月|月|年|週|周|天|日)?\\s*(之?後|之?后|之?前)?";
+  function shift(dt, k, u) {
+    var r = null;
+    if (u === "d" || u === "w") {
+      var ms = dt.getTime() + k * (u === "w" ? 7 : 1) * DAY;
+      if (isFinite(ms) && Math.abs(ms) <= 8.64e15) r = new Date(ms);
+    } else {
+      var mo = k * (u === "y" ? 12 : 1);
+      if (Math.abs(mo) <= 12 * 10000) r = addMonths(dt, mo);
+    }
+    var y = r ? r.getUTCFullYear() : NaN;
+    return (y >= 1 && y <= 9999) ? r : null;
+  }
+  function parseStart(str) {
+    var m = /^\s*(今天|今日|現在|today)/i.exec(str);
+    if (m) return { date: todayLocal(), rest: str.slice(m[0].length) };
+    m = /^\s*(\d{4})\s*[\/\-.年]\s*(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})\s*日?/.exec(str) || /^\s*(\d{4})(\d{2})(\d{2})(?!\d)/.exec(str);
+    if (!m) return null;
+    var y = +m[1], mo = +m[2], d = +m[3], dt = mk(y, mo - 1, d);
+    if (y < 1 || mo < 1 || mo > 12 || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+      return { error: "沒有「" + y + "/" + mo + "/" + d + "」這個日期。" };
+    }
+    return { date: dt, rest: str.slice(m[0].length) };
+  }
+  function updateQuick(out, sub, kv, empty) {
+    var er = $("err-q"), raw = $("qexpr").value;
+    function fail(msg) { er.textContent = msg; empty(""); }
+    if (!raw.trim()) { empty("輸入日期和天數後顯示結果"); return; }
+    var st = parseStart(raw);
+    if (!st) { fail("請先寫起始日期，例如 2026/10/20，或寫「今天」。"); return; }
+    if (st.error) { fail(st.error); return; }
+    var rest = st.rest, cur = st.date, steps = [], re = new RegExp(STEP_SRC, "y"), pos = 0;
+    while (pos < rest.length && !/^\s*$/.test(rest.slice(pos))) {
+      re.lastIndex = pos;
+      var m = re.exec(rest);
+      if (!m) { fail("看不懂「" + rest.slice(pos).trim() + "」，格式是 起始日期 + 100天，例如 2026/10/20 + 100天。"); return; }
+      var n;
+      try { n = evaluate(m[2].replace(/,/g, "")); } catch (e) { fail(e.message); return; }
+      if (n === null || !isFinite(n) || n < 0 || Math.floor(n) !== n) { fail("數量請輸入 0 以上的整數。"); return; }
+      var prefNeg = ["-", "−", "－", "減", "减"].indexOf(m[1]) >= 0;
+      var sufNeg = /前$/.test(m[4] || "");
+      var neg = prefNeg !== sufNeg;
+      var next = shift(cur, neg ? -n : n, UNIT_KEY[m[3] || "天"]);
+      if (!next) { fail("結果超出可顯示範圍（西元 1 到 9999 年）。"); return; }
+      cur = next;
+      steps.push((neg ? "− " : "+ ") + n.toLocaleString("en-US") + " " + (m[3] || "天"));
+      pos = re.lastIndex;
+    }
+    if (!steps.length) { fail("還要加上天數，例如 + 100天。"); return; }
+    out.textContent = ymd(cur);
+    sub.textContent = "星期" + WD[cur.getUTCDay()];
+    kvRow(kv, "起始", fmtD(st.date));
+    kvRow(kv, "計算", steps.join(" "));
+    var off = dayDiff(todayLocal(), cur);
+    kvRow(kv, "距離今天", off === 0 ? "就是今天" : (off > 0 ? off.toLocaleString("en-US") + " 天後" : (-off).toLocaleString("en-US") + " 天前"));
+  }
   function updateDate() {
     var out = $("dOut"), sub = $("dSub"), kv = $("dKv"), er = $("err-amt");
-    kv.innerHTML = ""; er.textContent = ""; out.className = "big";
+    kv.innerHTML = ""; er.textContent = ""; $("err-q").textContent = ""; out.className = "big";
     function empty(msg) { out.textContent = "—"; sub.textContent = msg; }
+    if (dmode === "quick") { updateQuick(out, sub, kv, empty); return; }
     if (dmode === "diff") {
       var a = parseD($("d1").value), b = parseD($("d2").value);
       if (!a || !b) { empty("選好起始和結束日期後顯示結果"); return; }
@@ -1041,9 +1116,10 @@ th.r { text-align: right; }
   }
   function setDMode(m, noSave) {
     dmode = m;
+    $("dpQuick").hidden = m !== "quick";
     $("dpDiff").hidden = m !== "diff";
     $("dpAdd").hidden = m !== "add";
-    [["diff", "dm-diff"], ["add", "dm-add"]].forEach(function (p) {
+    [["quick", "dm-quick"], ["diff", "dm-diff"], ["add", "dm-add"]].forEach(function (p) {
       var on = p[0] === m;
       $(p[1]).classList.toggle("on", on);
       $(p[1]).setAttribute("aria-pressed", on ? "true" : "false");
@@ -1051,7 +1127,14 @@ th.r { text-align: right; }
     updateDate();
     if (!noSave) saveUi();
   }
+  $("dm-quick").addEventListener("click", function () { setDMode("quick"); });
   $("dm-diff").addEventListener("click", function () { setDMode("diff"); });
+  $("qexpr").addEventListener("input", updateDate);
+  [["今天", "今天"], ["+", " + "], ["−", " - "], ["天", "天"], ["週", "週"], ["個月", "個月"], ["年", "年"]].forEach(function (c) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = c[0];
+    b.addEventListener("click", function () { insertInto($("qexpr"), c[1]); });
+    $("qchips").appendChild(b);
+  });
   $("dm-add").addEventListener("click", function () { setDMode("add"); });
   ["d1", "d2", "incl", "d3", "amt", "dir", "amtUnit"].forEach(function (id) {
     $(id).addEventListener("input", updateDate);
@@ -1066,7 +1149,7 @@ th.r { text-align: right; }
 
   var TABS = ["calc", "income", "time", "date"];
   function saveUi() {
-    var o = { tab: activeTab, income: {}, time: $("texpr").value, units: unitsOpen, dmode: dmode };
+    var o = { tab: activeTab, income: {}, time: $("texpr").value, units: unitsOpen, dm: dmode };
     IDS.forEach(function (id) { o.income[id] = $(id).value; });
     lsSet(LS_UI, JSON.stringify(o));
   }
@@ -1116,7 +1199,7 @@ th.r { text-align: right; }
           var tgt = (f && f.classList && f.classList.contains("in") && ["rate", "start", "target"].indexOf(f.id) >= 0) ? f : $("rate");
           insertInto(tgt, u[0]);
         } else if (activeTab === "time") insertInto($("texpr"), u[0]);
-        else if (activeTab === "date") { if (dmode === "add") insertInto($("amt"), u[0]); }
+        else if (activeTab === "date") { if (dmode === "add") insertInto($("amt"), u[0]); else if (dmode === "quick") insertInto($("qexpr"), u[0]); }
         else insertInto(inp, u[0]);
       });
       td1.appendChild(b);
@@ -1368,7 +1451,7 @@ th.r { text-align: right; }
   }
   if (saved && typeof saved.time === "string") $("texpr").value = saved.time;
   setUnits(!(saved && saved.units === false));
-  setDMode(saved && saved.dmode === "add" ? "add" : "diff", true);
+  setDMode(saved && ["quick", "diff", "add"].indexOf(saved.dm) >= 0 ? saved.dm : "quick", true);
   renderHist();
   rebuild();
   setTab(saved && TABS.indexOf(saved.tab) >= 0 ? saved.tab : "calc", false);

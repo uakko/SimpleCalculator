@@ -641,8 +641,6 @@ th.r { text-align: right; }
     var t = tokenize(src), i = 0;
     if (!t.length) return null;
     function isOp(c) { return t[i] && t[i].o === c; }
-    function isOp(c) { return t[i] && t[i].o === c; }
-    function isOp(c) { return t[i] && t[i].o === c; }
     var pct = false;  /* 剛算完的這一項是不是百分比 */
     function expr() {
       var v = term();

@@ -1,5 +1,5 @@
 /* 離線快取：第一次開啟後，沒有網路也能使用。改版時把版本號加一即可。 */
-var CACHE = "kmbt-calc-v2";
+var CACHE = "kmbt-calc-v3";
 var CORE = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 
 self.addEventListener("install", function (e) {

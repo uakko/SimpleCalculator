@@ -1457,5 +1457,187 @@ th.r { text-align: right; }
   setTab(saved && TABS.indexOf(saved.tab) >= 0 ? saved.tab : "calc", false);
 })();
 </script>
+  <!-- KMBT 外掛：縮寫開關、計時器、倒數計時。整段貼在原檔最後的 </body> 前面 -->
+<style>
+.tabs { display: grid; grid-template-columns: repeat(5, 1fr); width: min(100%, 460px); }
+.tab { padding-inline: 4px; }
+.wrap.solo { grid-template-columns: minmax(0, 440px); justify-content: center; }
+.tm-time { font-family: var(--font-num); font-size: clamp(2.2rem, 12vw, 3.4rem); font-weight: 600; text-align: center; color: var(--accent); font-variant-numeric: tabular-nums; }
+.tm-time.done { color: var(--danger); }
+.tm-btns { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+.tm-in { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+</style>
+<script>
+(function () {
+  "use strict";
+  function $(id) { return document.getElementById(id); }
+  function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+  /* ---------- 縮寫開關 ---------- */
+  var show = $("show"), inp = $("expr"), out = $("out"), last = "auto";
+  var ab = document.createElement("button");
+  ab.type = "button"; ab.className = "wc-btn"; ab.textContent = "縮寫";
+  ab.title = "切換結果是否用 K、M、B 等縮寫顯示";
+  document.querySelector(".wc-tools").prepend(ab);
+  function sync() {
+    var on = show.value !== "none";
+    if (on) last = show.value;
+    ab.classList.toggle("on", on);
+    ab.setAttribute("aria-pressed", on);
+    save("kmbt-abbr", { on: on });
+  }
+  function setAbbr(on) {
+    show.value = on ? last : "none";
+    show.dispatchEvent(new Event("change"));
+  }
+  show.addEventListener("change", sync);
+  ab.addEventListener("click", function () { setAbbr(show.value === "none"); });
+  if (load("kmbt-abbr", { on: true }).on) sync(); else setAbbr(false);
+  /* 關閉縮寫時，按 = 之後輸入框也保留完整數字 */
+  function keepFull() {
+    if (show.value !== "none" || out.classList.contains("err") || out.textContent === "—") return;
+    var v = out.textContent.replace(/,/g, "");
+    setTimeout(function () { inp.value = v; inp.dispatchEvent(new Event("input")); }, 0);
+  }
+  $("pad").addEventListener("click", function (e) { if (e.target.classList.contains("eq")) keepFull(); }, true);
+  $("calcWin").addEventListener("keydown", function (e) { if (e.key === "Enter" && e.target === inp) keepFull(); }, true);
+
+  /* ---------- 新分頁 ---------- */
+  var old = ["calc", "income", "time", "date"];
+  $("tab-income").textContent = "收益";
+  $("tab-time").textContent = "時間";
+  $("tab-date").textContent = "日期";
+  var tab = document.createElement("button");
+  tab.type = "button"; tab.className = "tab"; tab.id = "tab-timer"; tab.textContent = "計時";
+  tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", "false"); tab.setAttribute("aria-controls", "view-timer");
+  document.querySelector(".tabs").appendChild(tab);
+
+  var view = document.createElement("section");
+  view.id = "view-timer"; view.className = "app"; view.hidden = true;
+  view.setAttribute("role", "tabpanel"); view.setAttribute("aria-labelledby", "tab-timer");
+  view.innerHTML =
+    '<div class="panel"><h2>計時器</h2><div class="tm-time" id="swT"></div>' +
+    '<div class="tm-btns"><button class="btn main" id="swGo" type="button"></button><button class="btn" id="swLap" type="button">分段</button><button class="btn" id="swReset" type="button">歸零</button></div>' +
+    '<dl class="kv" id="swLaps"></dl></div>' +
+    '<div class="panel"><h2>倒數計時</h2><div class="tm-time" id="cdT" aria-live="off"></div>' +
+    '<div class="tm-in">' + [["cdH", "時"], ["cdM", "分"], ["cdS", "秒"]].map(function (f) {
+      return '<label class="field cap">' + f[1] + '<input class="in" id="' + f[0] + '" type="number" min="0" inputmode="numeric" placeholder="0"></label>';
+    }).join("") + '</div><div class="chips p" id="cdQ"></div>' +
+    '<div class="tm-btns"><button class="btn main" id="cdGo" type="button"></button><button class="btn" id="cdReset" type="button">重設</button></div>' +
+    '<p class="note">時間到會響鈴。請保持頁面開啟；手機鎖屏或切到背景時，鈴聲可能延遲或不響。</p></div>';
+  $("view-date").after(view);
+
+  var wrap = document.querySelector(".wrap"), side = document.querySelector(".side");
+  function showTimer(on) {
+    view.hidden = !on; side.hidden = on;
+    wrap.classList.toggle("solo", on);
+    tab.setAttribute("aria-selected", on);
+  }
+  tab.addEventListener("click", function () {
+    old.forEach(function (n) { $("tab-" + n).setAttribute("aria-selected", "false"); $("view-" + n).hidden = true; });
+    showTimer(true);
+  });
+  old.forEach(function (n) {
+    new MutationObserver(function () {
+      if ($("tab-" + n).getAttribute("aria-selected") === "true") showTimer(false);
+    }).observe($("tab-" + n), { attributes: true, attributeFilter: ["aria-selected"] });
+  });
+
+  /* ---------- 計時與倒數（用時間戳記計算，切換分頁或重新整理都不會跑掉） ---------- */
+  var sw = load("kmbt-sw", { start: 0, acc: 0, laps: [] });
+  var cd = load("kmbt-cd", { end: 0, left: 0, total: 0, ring: false });
+  var audio = null, beeper = null, endTimer = null, title = document.title;
+
+  function fmt(ms, tenth) {
+    var t = tenth ? Math.floor(ms / 100) / 10 : Math.ceil(ms / 1000);
+    var h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+    return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + (s < 10 ? "0" : "") + s.toFixed(tenth ? 1 : 0);
+  }
+  function swNow() { return sw.acc + (sw.start ? Date.now() - sw.start : 0); }
+  function cdInput() { return ((+$("cdH").value || 0) * 3600 + (+$("cdM").value || 0) * 60 + (+$("cdS").value || 0)) * 1000; }
+  function cdNow() { return cd.end ? Math.max(0, cd.end - Date.now()) : (cd.left || (cd.ring ? 0 : cdInput())); }
+
+  function unlockAudio() {
+    var A = window.AudioContext || window.webkitAudioContext;
+    if (!A) return;
+    audio = audio || new A();
+    audio.resume();
+  }
+  function beep() {
+    if (navigator.vibrate) navigator.vibrate(300);
+    if (!audio) return;
+    [0, .25, .5].forEach(function (d) {
+      var o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; g.gain.value = .2;
+      o.connect(g); g.connect(audio.destination);
+      o.start(audio.currentTime + d); o.stop(audio.currentTime + d + .15);
+    });
+  }
+  function paint() {
+    if (cd.end && Date.now() >= cd.end) { cd.end = 0; cd.left = 0; cd.ring = true; save("kmbt-cd", cd); }
+    if (cd.ring && !beeper) { beep(); beeper = setInterval(beep, 1500); document.title = "⏰ 時間到"; }
+    if (!cd.ring && beeper) { clearInterval(beeper); beeper = null; document.title = title; }
+    $("swT").textContent = fmt(swNow(), true);
+    $("swGo").textContent = sw.start ? "暫停" : (sw.acc ? "繼續" : "開始");
+    $("swLap").disabled = !sw.start;
+    $("cdT").textContent = cd.ring ? "時間到" : fmt(cdNow());
+    $("cdT").classList.toggle("done", cd.ring);
+    $("cdGo").textContent = cd.ring ? "停止鈴聲" : (cd.end ? "暫停" : (cd.left ? "繼續" : "開始"));
+  }
+  function paintLaps() {
+    var dl = $("swLaps"); dl.innerHTML = "";
+    for (var i = sw.laps.length - 1; i >= 0; i--) {
+      var a = document.createElement("dt"), b = document.createElement("dd");
+      a.textContent = "第 " + (i + 1) + " 段";
+      b.textContent = fmt(sw.laps[i] - (sw.laps[i - 1] || 0), true) + "（累計 " + fmt(sw.laps[i], true) + "）";
+      dl.append(a, b);
+    }
+  }
+  function schedule() {
+    clearTimeout(endTimer);
+    if (cd.end) endTimer = setTimeout(paint, Math.max(0, cd.end - Date.now()));
+  }
+  function swDone() { save("kmbt-sw", sw); paint(); paintLaps(); }
+  function cdDone() { save("kmbt-cd", cd); schedule(); paint(); }
+  function cdClear() { cd.end = 0; cd.left = 0; cd.ring = false; cdDone(); }
+
+  $("swGo").onclick = function () {
+    if (sw.start) { sw.acc = swNow(); sw.start = 0; } else sw.start = Date.now();
+    swDone();
+  };
+  $("swLap").onclick = function () { sw.laps.push(swNow()); swDone(); };
+  $("swReset").onclick = function () { sw = { start: 0, acc: 0, laps: [] }; swDone(); };
+  $("cdGo").onclick = function () {
+    unlockAudio();
+    if (cd.ring) return cdClear();
+    if (cd.end) { cd.left = cdNow(); cd.end = 0; }
+    else {
+      var ms = cd.left || cdInput();
+      if (!(ms > 0)) return;
+      cd.total = cdInput(); cd.end = Date.now() + ms; cd.left = 0;
+    }
+    cdDone();
+  };
+  $("cdReset").onclick = cdClear;
+  function setInputs(ms) {
+    var s = Math.round(ms / 1000);
+    $("cdH").value = Math.floor(s / 3600) || "";
+    $("cdM").value = Math.floor(s % 3600 / 60) || "";
+    $("cdS").value = s % 60 || "";
+  }
+  [1, 3, 5, 10, 30].forEach(function (m) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = m + " 分";
+    b.onclick = function () { setInputs(m * 60000); cdClear(); };
+    $("cdQ").appendChild(b);
+  });
+  ["cdH", "cdM", "cdS"].forEach(function (id) { $(id).addEventListener("input", cdClear); });
+
+  setInputs(cd.total);
+  schedule(); paint(); paintLaps();
+  setInterval(paint, 100);
+})();
+</script>
 </body>
 </html>

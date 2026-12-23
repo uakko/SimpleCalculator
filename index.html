@@ -617,8 +617,8 @@ th.r { text-align: right; }
 
   /* ---------- 解析與計算 ---------- */
   function tokenize(src) {
-    var s = src.replace(/×/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-").replace(/,/g, "").replace(/\s+/g, "");
-    var re = /(\d+\.?\d*|\.\d+)((?:\p{L}|∑)*)|([+\-*\/^()])|(.)/giu;
+    var s = src.replace(/％/g, "%").replace(/×/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-").replace(/,/g, "").replace(/\s+/g, "");
+    var re = /(\d+\.?\d*|\.\d+)((?:\p{L}|∑)*)|([+\-*\/^()%])|(.)/giu;
     var t = [], m;
     while ((m = re.exec(s)) !== null) {
       if (m[1] !== undefined) {
@@ -642,8 +642,14 @@ th.r { text-align: right; }
     if (!t.length) return null;
     function isOp(c) { return t[i] && t[i].o === c; }
     function expr() {
+        var pct = false;  /* 剛算完的這一項是不是百分比 */
+    function expr() {
       var v = term();
-      while (isOp("+") || isOp("-")) { var o = t[i++].o; var r = term(); v = o === "+" ? v + r : v - r; }
+      while (isOp("+") || isOp("-")) {
+        var o = t[i++].o; var r = term();
+        if (pct) r = v * r;   /* 50+5% 的 5% 是 50 的 5% */
+        v = o === "+" ? v + r : v - r;
+      }
       return v;
     }
     function term() {
@@ -652,13 +658,20 @@ th.r { text-align: right; }
         var o = t[i++].o; var r = unary();
         if (o === "/" && r === 0) throw new Error("不能除以 0");
         v = o === "*" ? v * r : v / r;
+        pct = false;
       }
       return v;
     }
     function unary() {
       if (isOp("-")) { i++; return -unary(); }
       if (isOp("+")) { i++; return unary(); }
-      return power();
+      return percent();
+    }
+    function percent() {
+      var v = power(), found = false;
+      while (isOp("%")) { i++; v /= 100; found = true; }
+      pct = found;
+      return v;
     }
     function power() {
       var b = atom();
@@ -1290,7 +1303,11 @@ th.r { text-align: right; }
       pad.appendChild(b);
     });
     if (onEq) {
+      var pc = document.createElement("button"); pc.type = "button"; pc.className = "key op"; pc.textContent = "%";
+      pc.addEventListener("click", function () { insertInto(el, "%"); });
+      pad.appendChild(pc);
       var eq = document.createElement("button"); eq.type = "button"; eq.className = "act eq"; eq.textContent = "=";
+      eq.style.gridColumn = "span 3";
       eq.addEventListener("click", onEq);
       pad.appendChild(eq);
     }
